@@ -1,93 +1,63 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="de">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Gemäldeagent - Artwork Analysis</title>
-    <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            min-height: 100vh;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            padding: 20px;
-        }
-
-        .container {
-            background: white;
-            border-radius: 16px;
-            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-            max-width: 800px;
-            width: 100%;
-            padding: 40px;
-        }
-
-        h1 {
-            color: #333;
-            margin-bottom: 10px;
-            font-size: 2.5em;
-        }
-
-        .subtitle {
-            color: #666;
-            margin-bottom: 30px;
-            font-size: 1.1em;
-        }
-
-        .placeholder {
-            text-align: center;
-            padding: 60px 20px;
-            background: #f8f9fa;
-            border-radius: 8px;
-            border: 2px dashed #ddd;
-        }
-
-        .placeholder h2 {
-            color: #667eea;
-            margin-bottom: 15px;
-        }
-
-        .placeholder p {
-            color: #666;
-            line-height: 1.6;
-            margin-bottom: 10px;
-        }
-
-        .status {
-            display: inline-block;
-            padding: 8px 16px;
-            background: #ffc107;
-            color: #333;
-            border-radius: 20px;
-            font-weight: 600;
-            margin-top: 20px;
-        }
-    </style>
+    <title>Marktfunde - Gemäldeagent</title>
+    <link rel="stylesheet" href="styles.css">
 </head>
 <body>
     <div class="container">
-        <h1>Gemäldeagent</h1>
-        <p class="subtitle">Intelligent Artwork Analysis System</p>
+        <header>
+            <h1>Gemäldeagent</h1>
+            <nav>
+                <a href="index.html" aria-current="page">Marktfunde</a>
+                <a href="app.html">Bild analysieren</a>
+            </nav>
+        </header>
 
-        <div class="placeholder">
-            <h2>Frontend Coming Soon</h2>
-            <p>The Gemäldeagent frontend is currently under development.</p>
-            <p>For now, you can interact with the system via:</p>
-            <ul style="text-align: left; max-width: 400px; margin: 20px auto; line-height: 2;">
-                <li><strong>REST API:</strong> http://localhost:8000/docs</li>
-                <li><strong>Python SDK:</strong> Import backend modules directly</li>
-                <li><strong>CLI:</strong> Command-line tools (coming soon)</li>
-            </ul>
-            <span class="status">Phase 0 Complete - Phase 1 In Progress</span>
-        </div>
+        <main>
+            <p id="modeBanner" class="banner" hidden></p>
+
+            <section>
+                <h2>Suchlauf</h2>
+                <form id="scanForm" class="toolbar">
+                    <label>Quelle
+                        <select id="scanSource"><option value="">Alle Quellen</option></select>
+                    </label>
+                    <label id="scenarioField" hidden>Demo-Szenario
+                        <select id="scanScenario"></select>
+                    </label>
+                    <button id="scanButton" class="btn-primary">Suchlauf starten</button>
+                </form>
+                <div id="scanResult" role="status"></div>
+            </section>
+
+            <section>
+                <h2>Marktfunde <span id="itemCount" class="count"></span></h2>
+                <form id="filterForm" class="toolbar">
+                    <label>Quelle
+                        <select id="filterSource"><option value="">Alle Quellen</option></select>
+                    </label>
+                    <label class="checkbox"><input type="checkbox" id="filterMarked"> Nur vorgemerkte</label>
+                </form>
+                <div id="items" class="items"></div>
+            </section>
+
+            <section>
+                <h2>Letzte Läufe</h2>
+                <div class="table-wrap"><table>
+                    <thead><tr>
+                        <th>Zeit</th><th>Quelle</th><th>Ergebnis</th><th>Gelesen</th>
+                        <th>Neu</th><th>Geändert</th><th>Gleich</th><th>Fehler</th>
+                    </tr></thead>
+                    <tbody id="runs"></tbody>
+                </table></div>
+            </section>
+        </main>
     </div>
+
+    <script src="common.js"></script>
+    <script src="market.js"></script>
 </body>
 </html>

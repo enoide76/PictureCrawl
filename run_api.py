@@ -15,6 +15,7 @@ if __name__ == "__main__":
     print("=" * 80)
     print(f"Host: {settings.API_HOST}")
     print(f"Port: {settings.API_PORT}")
+    print(f"App:  http://{settings.API_HOST}:{settings.API_PORT}/app/")
     print(f"Docs: http://{settings.API_HOST}:{settings.API_PORT}/docs")
     print("=" * 80)
 

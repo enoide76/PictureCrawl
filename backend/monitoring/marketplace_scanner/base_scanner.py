@@ -10,6 +10,10 @@ from backend.core.logging import log
 from backend.core.models import MarketItem
 
 
+class SourceUnavailableError(RuntimeError):
+    """The source could not be read. This is different from an empty result."""
+
+
 class BaseMarketplaceScanner(ABC):
     """
     Abstract base class for marketplace scanners.
@@ -36,7 +40,10 @@ class BaseMarketplaceScanner(ABC):
             max_items: Maximum number of items to retrieve
 
         Returns:
-            List of MarketItem objects
+            List of MarketItem objects (empty only after a successful retrieval)
+
+        Raises:
+            SourceUnavailableError: If the source could not be read
         """
         pass
 

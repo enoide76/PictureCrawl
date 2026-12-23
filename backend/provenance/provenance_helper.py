@@ -80,7 +80,7 @@ class ProvenanceHelper:
         if notes_parts:
             notes = ". ".join(notes_parts) + "."
         else:
-            notes = "No provenance information found in available databases."
+            notes = "Provenienz nicht recherchiert. Es ist noch keine Recherchequelle angeschlossen."
 
         result = ProvenanceResult(
             reverse_image_hits=reverse_image_hits,
@@ -154,10 +154,6 @@ class ProvenanceHelper:
         # Placeholder for actual API call
         # In production, would call Google Custom Search API
         log.debug(f"Web search query: {query} (API call not implemented)")
-
-        # Mock finding
-        if artist_name:
-            findings.append(f"Web references found for {artist_name}")
 
         return findings
 

@@ -1,0 +1,15 @@
+{
+  "standard": {
+    "label": "Beispielangebote unverändert"
+  },
+  "price_drop": {
+    "label": "Preisänderung: Landschaft kostet 320 € statt 450 €",
+    "overrides": {
+      "mock_001": { "price": 320 }
+    }
+  },
+  "source_down": {
+    "label": "Ausfall: Marktplatz nicht erreichbar",
+    "unreachable_sources": ["mock_marketplace"]
+  }
+}

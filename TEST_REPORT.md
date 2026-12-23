@@ -1,3 +1,6 @@
+> **Historischer Bericht vom 21.11.2025.** Die damaligen Tests liefen ohne KI-Modell mit Zufallsvektoren
+> und belegen keine Modellergebnisse. Aktueller Stand: [docs/BETRIEB_UND_MIGRATION.md](docs/BETRIEB_UND_MIGRATION.md)
+
 # Intensive Test Report - Gemäldeagent
 
 **Date:** 2025-11-21

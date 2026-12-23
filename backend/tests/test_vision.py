@@ -10,6 +10,9 @@ from backend.vision.image_processor import ImageProcessor
 from backend.vision.pipeline import VisionPipeline
 from backend.vision.style_classifier import StyleClassifier
 
+# These tests check the code around the model, using repeatable stand-in vectors
+pytestmark = pytest.mark.usefixtures("stub_model")
+
 
 class TestImageProcessor:
     """Tests for ImageProcessor."""
@@ -65,15 +68,14 @@ class TestImageProcessor:
 class TestEmbeddingGenerator:
     """Tests for EmbeddingGenerator."""
 
-    def test_generate_mock_embedding(self):
-        """Test mock embedding generation."""
+    def test_embedding_is_normalized_and_repeatable(self):
+        """The same image must give the same unit vector."""
         generator = EmbeddingGenerator()
-        embedding = generator._generate_mock_embedding()
+        img = Image.new("RGB", (224, 224), color="blue")
 
-        assert len(embedding) > 0
-        # Should be normalized
-        norm = np.linalg.norm(embedding)
-        assert abs(norm - 1.0) < 0.01
+        first, second = generator.generate_embedding(img), generator.generate_embedding(img)
+        assert abs(np.linalg.norm(first) - 1.0) < 0.01
+        assert np.allclose(first, second)
 
     def test_generate_embedding_from_image(self):
         """Test embedding generation from image."""

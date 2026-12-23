@@ -14,9 +14,22 @@ from backend.core.logging import log
 from backend.core.models import ArtistCandidate, ConditionAnalysis, ValuationResult
 
 
+OPEN_REASONS = {
+    "not_analyzed": "Das Angebot wurde noch nicht analysiert.",
+    "model_unavailable": "Ohne KI-Modell sind Stil und Künstler nicht bestimmt.",
+    "no_artist_candidate": "Es gibt keinen belastbaren Künstlerkandidaten.",
+    "no_comparable_sales": "Es liegen keine belegten Vergleichsverkäufe vor.",
+    "too_few_comparable_sales": "Es liegen zu wenige belegte Vergleichsverkäufe vor.",
+    "sample_data_excluded": "Mitgelieferte Beispielpreise werden nicht verwendet.",
+}
+
+
 class ValuationEngine:
     """
-    Estimates market value of artworks using historical price data and heuristics.
+    Estimates market value of artworks from documented sales.
+
+    Without enough documented sales the market value stays open. Style, epoch
+    or similarity alone never lead to an amount.
     """
 
     def __init__(self, historical_data_path: Optional[Path] = None):
@@ -47,11 +60,11 @@ class ValuationEngine:
     def estimate_value(
         self,
         artist_candidates: List[ArtistCandidate],
-        style: str,
-        epoch: str,
+        style: Optional[str],
+        epoch: Optional[str],
         condition: ConditionAnalysis,
-        authenticity_score: int,
-        size_category: str = "medium"
+        authenticity_score: Optional[int],
+        model_ready: bool = True
     ) -> ValuationResult:
         """
         Estimate market value of an artwork.
@@ -62,25 +75,27 @@ class ValuationEngine:
             epoch: Art epoch
             condition: Condition analysis
             authenticity_score: Authenticity score (0-100)
-            size_category: Size category (small, medium, large)
+            model_ready: False if style and artist could not be determined
 
         Returns:
-            ValuationResult with estimated value and confidence
+            ValuationResult. The value stays open unless enough documented
+            sales of the same artist are available.
         """
         log.info("Estimating artwork value...")
 
-        if not artist_candidates:
-            return self._estimate_unknown_artist(style, epoch, condition)
+        if not model_ready:
+            return self.open_value(["model_unavailable", "no_comparable_sales"])
 
-        # Get comparable sales
-        comparables = self._find_comparable_sales(
-            artist_candidates, style, epoch, size_category
-        )
+        if not artist_candidates or authenticity_score is None:
+            return self.open_value(["no_artist_candidate", "no_comparable_sales"])
 
-        if not comparables:
-            return self._estimate_without_comparables(
-                artist_candidates, style, epoch, condition, authenticity_score
-            )
+        comparables, samples_skipped = self._find_comparable_sales(artist_candidates[0])
+
+        if len(comparables) < settings.VALUATION_MIN_COMPARABLES:
+            reasons = ["too_few_comparable_sales" if comparables else "no_comparable_sales"]
+            if samples_skipped:
+                reasons.append("sample_data_excluded")
+            return self.open_value(reasons, len(comparables))
 
         # Calculate base value from comparables
         base_value = np.mean([c["price_realized_eur"] for c in comparables])
@@ -112,6 +127,7 @@ class ValuationEngine:
         )
 
         result = ValuationResult(
+            status="estimated",
             estimated_value=float(adjusted_value),
             min=float(min_value),
             max=float(max_value),
@@ -123,32 +139,33 @@ class ValuationEngine:
         log.info(f"Estimated value: €{adjusted_value:,.0f} (confidence: {confidence})")
         return result
 
-    def _find_comparable_sales(
-        self,
-        artist_candidates: List[ArtistCandidate],
-        style: str,
-        epoch: str,
-        size_category: str
-    ) -> List[dict]:
-        """Find comparable sales from historical data."""
-        comparables = []
+    def open_value(self, reason_codes: List[str], comparable_sales: int = 0) -> ValuationResult:
+        """Build a result without amounts, with the reasons why the value is open."""
+        rationale = "Marktwert offen. " + " ".join(OPEN_REASONS[code] for code in reason_codes)
+        log.info(f"Market value open: {', '.join(reason_codes)}")
+        return ValuationResult(
+            status="open",
+            reason_codes=reason_codes,
+            rationale=rationale,
+            comparable_sales=comparable_sales
+        )
 
-        # Get artist names
-        artist_names = [a.name for a in artist_candidates[:3]]
+    def _find_comparable_sales(self, candidate: ArtistCandidate) -> tuple[List[dict], int]:
+        """
+        Find documented sales of the best matching artist.
 
-        for record in self.historical_prices:
-            # Match by artist
-            if record["artist"] in artist_names:
-                comparables.append(record)
-                continue
+        A record counts only if it is marked as documented and names its
+        source. The bundled sample records do neither.
 
-            # Match by style/epoch and size
-            if (record.get("style") == style or record.get("epoch") == epoch):
-                if record.get("size_category") == size_category:
-                    comparables.append(record)
-
-        log.debug(f"Found {len(comparables)} comparable sales")
-        return comparables
+        Returns:
+            Tuple of (documented sales, number of skipped undocumented records)
+        """
+        records = [r for r in self.historical_prices if r["artist"] == candidate.name]
+        documented = [
+            r for r in records
+            if r.get("data_origin") == "documented" and r.get("source_url")
+        ]
+        return documented, len(records) - len(documented)
 
     def _apply_adjustments(
         self,
@@ -251,109 +268,34 @@ class ValuationEngine:
         # Comparable sales
         if num_comparables > 0:
             parts.append(
-                f"Based on {num_comparables} similar sale{'s' if num_comparables > 1 else ''}"
+                f"Grundlage: {num_comparables} belegte Vergleichsverkäufe"
             )
         else:
-            parts.append("Estimated based on style and epoch without direct comparables")
+            parts.append("Keine direkten Vergleichsverkäufe")
 
         # Artist match
         if top_artist.similarity > 0.8:
-            parts.append(f"High similarity to {top_artist.name} works")
+            parts.append(f"Hohe Ähnlichkeit zu {top_artist.name}")
         elif top_artist.similarity > 0.6:
-            parts.append(f"Moderate similarity to {top_artist.name} style")
+            parts.append(f"Mittlere Ähnlichkeit zu {top_artist.name}")
 
         # Condition
         if condition.damage_score < 0.2:
-            parts.append("Good condition")
+            parts.append("Auf dem Foto kaum Zustandsauffälligkeiten")
         elif condition.damage_score < 0.5:
-            parts.append("Fair condition with some aging")
+            parts.append("Auf dem Foto einige Alterungsspuren")
         else:
-            parts.append("Condition issues reduce value")
+            parts.append("Zustandsauffälligkeiten mindern den Wert")
 
         # Authenticity
         if authenticity_score >= 80:
-            parts.append("High authenticity confidence")
+            parts.append("Hohe Echtheitsindikatoren")
         elif authenticity_score >= 60:
-            parts.append("Moderate authenticity confidence")
+            parts.append("Mittlere Echtheitsindikatoren")
         else:
-            parts.append("Low authenticity confidence significantly impacts value")
+            parts.append("Niedrige Echtheitsindikatoren mindern den Wert deutlich")
 
         return ". ".join(parts) + "."
-
-    def _estimate_unknown_artist(
-        self,
-        style: str,
-        epoch: str,
-        condition: ConditionAnalysis
-    ) -> ValuationResult:
-        """Estimate value for artwork with unknown artist."""
-        # Base value for unknown artist in given style/epoch
-        base_values = {
-            "Impressionism": 5000,
-            "Post-Impressionism": 4000,
-            "Expressionism": 3500,
-            "Baroque": 6000,
-            "Renaissance": 8000,
-            "Modern": 2000,
-            "Abstract": 2500,
-        }
-
-        base_value = base_values.get(epoch, 2000)
-
-        # Adjust for condition
-        condition_factor = 1.0 - (condition.damage_score * 0.5)
-        estimated_value = base_value * condition_factor
-
-        # Wide range due to uncertainty
-        min_value = estimated_value * 0.3
-        max_value = estimated_value * 2.0
-
-        return ValuationResult(
-            estimated_value=float(estimated_value),
-            min=float(min_value),
-            max=float(max_value),
-            confidence="low",
-            rationale=f"Estimated based on {epoch} style without specific artist match. Wide range due to uncertainty.",
-            comparable_sales=0
-        )
-
-    def _estimate_without_comparables(
-        self,
-        artist_candidates: List[ArtistCandidate],
-        style: str,
-        epoch: str,
-        condition: ConditionAnalysis,
-        authenticity_score: int
-    ) -> ValuationResult:
-        """Estimate value when no comparable sales are found."""
-        # Use artist reputation as proxy
-        top_artist = artist_candidates[0]
-
-        # Base values by artist "tier" (simplified)
-        if top_artist.similarity > 0.85:
-            base_value = 15000  # Strong match to known artist
-        elif top_artist.similarity > 0.70:
-            base_value = 8000  # Moderate match
-        else:
-            base_value = 3000  # Weak match
-
-        # Apply adjustments
-        adjusted_value = self._apply_adjustments(
-            base_value, condition, authenticity_score, top_artist.similarity
-        )
-
-        # Wide range due to lack of comparables
-        min_value = adjusted_value * 0.4
-        max_value = adjusted_value * 2.5
-
-        return ValuationResult(
-            estimated_value=float(adjusted_value),
-            min=float(min_value),
-            max=float(max_value),
-            confidence="low",
-            rationale=f"Estimated value for {top_artist.name}-style work without direct comparable sales. Expert appraisal recommended.",
-            comparable_sales=0
-        )
 
 
 # Global valuation engine instance

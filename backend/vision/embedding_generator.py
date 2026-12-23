@@ -1,6 +1,10 @@
 """
 Embedding generation using CLIP or similar vision models.
+
+There is no substitute for a missing model: if the model cannot be loaded or
+fails on an image, callers get ``ModelUnavailableError`` instead of a vector.
 """
+import threading
 from pathlib import Path
 from typing import Optional, Union
 
@@ -10,10 +14,15 @@ from PIL import Image
 
 from backend.core.config import settings
 from backend.core.logging import log
+from backend.core.models import ModelStatus
+
+
+class ModelUnavailableError(RuntimeError):
+    """The vision model could not be loaded or did not produce a result."""
 
 
 class EmbeddingGenerator:
-    """Generates embeddings for images using vision transformers."""
+    """Generates embeddings for images and texts. The model is loaded on first use."""
 
     def __init__(
         self,
@@ -21,7 +30,7 @@ class EmbeddingGenerator:
         device: Optional[str] = None
     ):
         """
-        Initialize embedding generator.
+        Initialize embedding generator without loading the model.
 
         Args:
             model_name: Model identifier (e.g., 'openai/clip-vit-base-patch32')
@@ -29,48 +38,88 @@ class EmbeddingGenerator:
         """
         self.model_name = model_name or settings.VISION_MODEL
         self.device = device or settings.DEVICE
-
-        # Auto-detect device if 'auto'
-        if self.device == "auto":
-            if torch.cuda.is_available():
-                self.device = "cuda"
-            elif torch.backends.mps.is_available():
-                self.device = "mps"
-            else:
-                self.device = "cpu"
-
-        log.info(f"Initializing embedding generator with model: {self.model_name}")
-        log.info(f"Using device: {self.device}")
-
         self.model = None
         self.processor = None
-        self._load_model()
+        self.revision: Optional[str] = None
+        self._state = "not_loaded"
+        self._detail: Optional[str] = None
+        self._lock = threading.Lock()
+
+    def status(self) -> ModelStatus:
+        """Report the model state without triggering a load."""
+        return ModelStatus(
+            state=self._state,
+            name=self.model_name,
+            device=self.device,
+            revision=self.revision,
+            detail=self._detail
+        )
+
+    def ensure_ready(self):
+        """
+        Load the model if needed.
+
+        A failed load is remembered until the process restarts, so that a
+        missing model does not slow down every single image.
+
+        Raises:
+            ModelUnavailableError: If the model cannot be loaded
+        """
+        with self._lock:
+            if self._state == "not_loaded":
+                log.info(f"Loading model {self.model_name} on {self.device}")
+                try:
+                    self._load_model()
+                    self._state = "ready"
+                    log.info(f"Model loaded successfully: {self.model_name}")
+                except Exception as e:
+                    self.model = None
+                    self.processor = None
+                    self._state = "unavailable"
+                    self._detail = f"{type(e).__name__}: {e}"[:300]
+                    log.error(f"Failed to load model {self.model_name}: {e}")
+
+        if self._state != "ready":
+            raise ModelUnavailableError(self._detail or "Model not loaded")
 
     def _load_model(self):
         """Load the vision model and processor."""
+        from transformers import CLIPModel, CLIPProcessor
+
+        cache_dir = str(settings.resolve_path(settings.MODEL_CACHE_DIR))
+        self.processor = CLIPProcessor.from_pretrained(self.model_name, cache_dir=cache_dir)
+        self.model = CLIPModel.from_pretrained(self.model_name, cache_dir=cache_dir)
+        self.model.to(self.device)
+        self.model.eval()
+        self.revision = getattr(self.model.config, "_commit_hash", None)
+
+    def _encode_image(self, image: Image.Image) -> np.ndarray:
+        """Run the image encoder."""
+        inputs = self.processor(images=image, return_tensors="pt")
+        inputs = {k: v.to(self.device) for k, v in inputs.items()}
+        with torch.no_grad():
+            return self.model.get_image_features(**inputs).cpu().numpy().squeeze()
+
+    def _encode_text(self, text: str) -> np.ndarray:
+        """Run the text encoder."""
+        inputs = self.processor(text=[text], return_tensors="pt", padding=True)
+        inputs = {k: v.to(self.device) for k, v in inputs.items()}
+        with torch.no_grad():
+            return self.model.get_text_features(**inputs).cpu().numpy().squeeze()
+
+    def _generate(self, encode, value, normalize: bool) -> np.ndarray:
+        """Encode a value and turn every inference error into ModelUnavailableError."""
+        self.ensure_ready()
         try:
-            from transformers import CLIPModel, CLIPProcessor
-
-            self.processor = CLIPProcessor.from_pretrained(
-                self.model_name,
-                cache_dir=settings.MODEL_CACHE_DIR
-            )
-
-            self.model = CLIPModel.from_pretrained(
-                self.model_name,
-                cache_dir=settings.MODEL_CACHE_DIR
-            )
-
-            self.model.to(self.device)
-            self.model.eval()
-
-            log.info(f"Model loaded successfully: {self.model_name}")
-
+            embedding = encode(value)
+            norm = np.linalg.norm(embedding)
+            if not np.isfinite(norm) or norm == 0:
+                raise ValueError("model returned an unusable vector")
         except Exception as e:
-            log.error(f"Failed to load model {self.model_name}: {e}")
-            log.warning("Falling back to mock embeddings")
-            self.model = None
-            self.processor = None
+            log.error(f"Failed to generate embedding: {e}")
+            raise ModelUnavailableError(f"{type(e).__name__}: {e}"[:300]) from e
+
+        return embedding / norm if normalize else embedding
 
     def generate_embedding(
         self,
@@ -86,50 +135,15 @@ class EmbeddingGenerator:
 
         Returns:
             Embedding vector as numpy array
+
+        Raises:
+            ModelUnavailableError: If no model result is available
         """
-        # Load image if path is provided
         if isinstance(image, (str, Path)):
             from backend.vision.image_processor import processor as img_processor
             image = img_processor.load_image(image)
 
-        # If model is not available, return mock embedding
-        if self.model is None or self.processor is None:
-            return self._generate_mock_embedding()
-
-        try:
-            # Preprocess image
-            inputs = self.processor(images=image, return_tensors="pt")
-            inputs = {k: v.to(self.device) for k, v in inputs.items()}
-
-            # Generate embedding
-            with torch.no_grad():
-                image_features = self.model.get_image_features(**inputs)
-
-            # Convert to numpy
-            embedding = image_features.cpu().numpy().squeeze()
-
-            # Normalize if requested
-            if normalize:
-                embedding = embedding / np.linalg.norm(embedding)
-
-            log.debug(f"Generated embedding with shape: {embedding.shape}")
-            return embedding
-
-        except Exception as e:
-            log.error(f"Failed to generate embedding: {e}")
-            return self._generate_mock_embedding()
-
-    def _generate_mock_embedding(self) -> np.ndarray:
-        """
-        Generate a mock embedding for testing without models.
-
-        Returns:
-            Random normalized vector of dimension settings.EMBEDDING_DIM
-        """
-        log.warning("Generating mock embedding")
-        embedding = np.random.randn(settings.EMBEDDING_DIM)
-        embedding = embedding / np.linalg.norm(embedding)
-        return embedding
+        return self._generate(self._encode_image, image, normalize)
 
     def generate_text_embedding(self, text: str, normalize: bool = True) -> np.ndarray:
         """
@@ -141,27 +155,11 @@ class EmbeddingGenerator:
 
         Returns:
             Embedding vector as numpy array
+
+        Raises:
+            ModelUnavailableError: If no model result is available
         """
-        if self.model is None or self.processor is None:
-            return self._generate_mock_embedding()
-
-        try:
-            inputs = self.processor(text=[text], return_tensors="pt", padding=True)
-            inputs = {k: v.to(self.device) for k, v in inputs.items()}
-
-            with torch.no_grad():
-                text_features = self.model.get_text_features(**inputs)
-
-            embedding = text_features.cpu().numpy().squeeze()
-
-            if normalize:
-                embedding = embedding / np.linalg.norm(embedding)
-
-            return embedding
-
-        except Exception as e:
-            log.error(f"Failed to generate text embedding: {e}")
-            return self._generate_mock_embedding()
+        return self._generate(self._encode_text, text, normalize)
 
     def compute_similarity(self, embedding1: np.ndarray, embedding2: np.ndarray) -> float:
         """
@@ -215,5 +213,5 @@ class EmbeddingGenerator:
         return np.array(embeddings)
 
 
-# Global embedding generator instance
+# Global embedding generator instance (the model itself is loaded on first use)
 embedding_generator = EmbeddingGenerator()

@@ -2,13 +2,27 @@
 Intensive tests for real model loading and inference.
 These tests download and use actual models, making them slower but more realistic.
 """
-import os
+import numpy as np
 import pytest
 from PIL import Image
 
-from backend.vision.embedding_generator import EmbeddingGenerator
+from backend.vision.embedding_generator import (
+    EmbeddingGenerator,
+    ModelUnavailableError,
+    embedding_generator,
+)
 from backend.vision.style_classifier import StyleClassifier
 from backend.vision.pipeline import VisionPipeline
+
+
+@pytest.fixture(scope="module", autouse=True)
+def real_model():
+    """These tests only count with the real model. Without it they are reported as skipped."""
+    try:
+        embedding_generator.ensure_ready()
+    except ModelUnavailableError as e:
+        pytest.skip(f"Echtes KI-Modell nicht verfügbar: {e}")
+    return embedding_generator
 
 
 @pytest.mark.slow
@@ -26,8 +40,10 @@ class TestRealModelLoading:
         # Generate embedding - this should use real model if available
         embedding = generator.generate_embedding(img)
 
-        assert embedding is not None
-        assert len(embedding) > 0
+        assert generator.model is not None
+        assert generator.processor is not None
+        assert embedding.shape == (512,)
+        assert np.allclose(embedding, generator.generate_embedding(img), atol=1e-5)
         print(f"✓ Generated embedding with shape: {embedding.shape}")
         print(f"✓ Using model: {generator.model_name}")
         print(f"✓ Model loaded: {generator.model is not None}")

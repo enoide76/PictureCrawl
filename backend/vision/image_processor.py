@@ -1,6 +1,7 @@
 """
 Image preprocessing and normalization.
 """
+from io import BytesIO
 from pathlib import Path
 from typing import Optional, Tuple, Union
 
@@ -8,7 +9,35 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from backend.core.config import settings
 from backend.core.logging import log
+
+
+class InvalidImageError(ValueError):
+    """The uploaded file is not an accepted, readable image."""
+
+
+def validate_upload(data: bytes):
+    """
+    Check an upload by its content, not by its file name or declared type.
+
+    Raises:
+        InvalidImageError: If the format is not allowed or the image is damaged
+    """
+    formats = {"jpg": "JPEG"}
+    allowed = {formats.get(e.lower(), e.upper()) for e in settings.allowed_extensions_list}
+    try:
+        with Image.open(BytesIO(data)) as image:
+            detected = image.format
+            if detected in allowed:
+                image.load()
+    except Exception as e:
+        raise InvalidImageError("Die Datei ist kein lesbares Bild.") from e
+
+    if detected not in allowed:
+        raise InvalidImageError(
+            f"Bildformat {detected} wird nicht unterstützt. Erlaubt: {', '.join(sorted(allowed))}"
+        )
 
 
 class ImageProcessor:
@@ -63,8 +92,6 @@ class ImageProcessor:
         Returns:
             PIL Image
         """
-        from io import BytesIO
-
         image = Image.open(BytesIO(image_bytes))
         if image.mode != "RGB":
             image = image.convert("RGB")
