@@ -5,12 +5,12 @@ Complete API documentation for the Gemäldeagent REST API.
 ## Base URL
 
 ```
-http://localhost:8000
+http://127.0.0.1:8000
 ```
 
 ## Authentication
 
-Currently, the API does not require authentication. Authentication can be added in production using JWT tokens.
+The API has no authentication and listens on `127.0.0.1` by default. Do not expose it to a network without adding access control.
 
 ---
 
@@ -32,6 +32,10 @@ Root endpoint with API information.
   "endpoints": {...}
 }
 ```
+
+#### `GET /api/status`
+
+Demo or live mode, available sources and scenarios, and the model state.
 
 #### `GET /health`
 
@@ -67,7 +71,15 @@ Analyze an artwork image and return complete analysis.
 {
   "success": true,
   "result": {
+    "analysis_id": "3f2a...",
     "image_path": "uploaded_image",
+    "model": {
+      "state": "ready",
+      "name": "openai/clip-vit-base-patch32",
+      "device": "cpu",
+      "revision": "...",
+      "detail": null
+    },
     "style_estimation": {
       "epoch": "Impressionism",
       "style": "Landscape Impressionism",
@@ -91,12 +103,14 @@ Analyze an artwork image and return complete analysis.
       "notes": "Some visible surface cracks and stains in lower right quadrant."
     },
     "valuation": {
-      "estimated_value": 45000,
-      "min": 35000,
-      "max": 70000,
-      "confidence": "medium",
-      "rationale": "Based on 12 similar sales...",
-      "comparable_sales": 12
+      "status": "open",
+      "reason_codes": ["no_comparable_sales", "sample_data_excluded"],
+      "estimated_value": null,
+      "min": null,
+      "max": null,
+      "confidence": null,
+      "rationale": "Marktwert offen. ...",
+      "comparable_sales": 0
     },
     "provenance": {
       "reverse_image_hits": 0,
@@ -114,13 +128,11 @@ Analyze an artwork image and return complete analysis.
 }
 ```
 
-**Error Response:**
-```json
-{
-  "success": false,
-  "error": "Error message"
-}
-```
+If the model is not available, `model.state` is `unavailable` (or `error` if it failed on this
+image), `style_estimation` and `authenticity_score` are `null`, `artist_candidates` is empty, and
+the market value is open. Amounts are only set with `status: "estimated"`.
+
+**Errors:** `400` unreadable file or format not allowed, `413` file too large, `500` analysis failed.
 
 #### `POST /api/analyze-and-report`
 
@@ -142,19 +154,23 @@ Analyze an artwork and generate a downloadable PDF/DOCX report.
 {
   "success": true,
   "analysis": {...},
-  "report_path": "/path/to/report.pdf",
-  "download_url": "/api/reports/download?path=/path/to/report.pdf"
+  "analysis_id": "3f2a...",
+  "report_id": "9b1c...",
+  "download_url": "/api/reports/9b1c.../download"
 }
 ```
 
-#### `GET /api/reports/download`
+#### `GET /api/analyses/{analysis_id}`
 
-Download a generated report file.
+Get a stored analysis.
 
-**Parameters:**
-| Name | Type | Required | Description |
-|------|------|----------|-------------|
-| path | String | Yes | Report file path from analyze-and-report response |
+#### `POST /api/analyses/{analysis_id}/report?format=pdf|docx`
+
+Create a report from a stored analysis without analyzing again.
+
+#### `GET /api/reports/{report_id}/download`
+
+Download a generated report. Only reports registered by the API are served, never a file path.
 
 **Response:**
 - Content-Type: `application/pdf` or `application/vnd.openxmlformats-officedocument.wordprocessingml.document`
@@ -175,6 +191,7 @@ Query market items from monitoring database.
 | is_artwork | Boolean | No | Filter by artwork classification |
 | min_price | Float | No | Minimum price filter |
 | max_price | Float | No | Maximum price filter |
+| marked | Boolean | No | Only items with (or without) an open review mark |
 | limit | Integer | No | Maximum results (default: 100, max: 1000) |
 | offset | Integer | No | Results offset (default: 0) |
 
@@ -194,8 +211,15 @@ Query market items from monitoring database.
       "location": "Vienna, Austria",
       "timestamp_found": "2024-01-10T12:00:00Z",
       "image_hash": "abc123...",
-      "analysis_json": {...},
-      "is_artwork": true
+      "is_artwork": true,
+      "external_id": "mock_001",
+      "data_origin": "demo",
+      "price_type": "asking",
+      "last_seen_at": "2024-01-12T12:00:00Z",
+      "image_urls": ["https://..."],
+      "market_value": {"status": "open", "estimated_value": null, "...": "..."},
+      "price_change": {"previous": 450, "current": 320, "currency": "EUR", "difference": -130, "percent": -28.9},
+      "review": {"status": "open", "note": "...", "due_date": null, "...": "..."}
     }
   ],
   "total": 150,
@@ -203,6 +227,20 @@ Query market items from monitoring database.
   "offset": 0
 }
 ```
+
+`total` counts all matches, independent of `limit` and `offset`.
+
+#### `GET /api/market/items/{item_id}`
+
+One item with `price_history` (one entry per observed price, oldest first).
+
+#### `PUT /api/market/items/{item_id}/review`
+
+Set or close a review mark. Body: `{"status": "open"|"closed", "note": "...", "due_date": "2027-01-10"}`
+
+#### `GET /api/monitoring/runs`
+
+Most recent scan runs, one entry per source.
 
 #### `POST /api/monitoring/run-scan`
 
@@ -213,16 +251,30 @@ Manually trigger a market monitoring scan.
 |------|------|----------|-------------|
 | sources | Array[String] | No | Specific sources to scan |
 | max_items | Integer | No | Max items to scan per source |
+| scenario | String | No | Demo scenario, see `GET /api/status` |
+| run_key | String | No | Repeating a key returns the stored result |
 
 **Response:**
 ```json
 {
-  "success": true,
-  "items_scanned": 50,
-  "artworks_found": 12,
-  "alerts_created": 3
+  "success": false,
+  "status": "partial",
+  "mode": "demo",
+  "repeated": false,
+  "items_scanned": 1,
+  "items_new": 0,
+  "items_changed": 0,
+  "items_unchanged": 1,
+  "items_failed": 0,
+  "artworks_found": 1,
+  "alerts_created": 0,
+  "runs": [{"source": "mock_marketplace", "status": "failed", "...": "..."}],
+  "error": "mock_marketplace: Abruf fehlgeschlagen: ..."
 }
 ```
+
+**Errors:** `400` unknown source or scenario, `403` monitoring disabled, `501` no real source
+connected, `502` no source could be read (body as above).
 
 #### `GET /api/monitoring/alerts`
 

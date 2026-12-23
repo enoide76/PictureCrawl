@@ -1,6 +1,4 @@
-// Gemäldeagent Frontend JavaScript
-
-const API_BASE_URL = 'http://localhost:8000';
+// Image analysis page
 
 let selectedFile = null;
 let analysisResult = null;
@@ -15,15 +13,21 @@ const notesInput = document.getElementById('notes');
 const analyzeBtn = document.getElementById('analyzeBtn');
 const loadingIndicator = document.getElementById('loadingIndicator');
 const resultsSection = document.getElementById('resultsSection');
-const generateReportBtn = document.getElementById('generateReportBtn');
+const pdfReportBtn = document.getElementById('pdfReportBtn');
+const docxReportBtn = document.getElementById('docxReportBtn');
+const errorMessage = document.getElementById('errorMessage');
 const analyzeAnotherBtn = document.getElementById('analyzeAnotherBtn');
 
 // Event Listeners
 uploadArea.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', handleFileSelect);
-removeImageBtn.addEventListener('click', clearImage);
+removeImageBtn.addEventListener('click', event => {
+    event.stopPropagation();  // The surrounding area opens the file dialog
+    clearImage();
+});
 analyzeBtn.addEventListener('click', analyzeArtwork);
-generateReportBtn.addEventListener('click', generateReport);
+pdfReportBtn.addEventListener('click', () => generateReport(pdfReportBtn, 'pdf'));
+docxReportBtn.addEventListener('click', () => generateReport(docxReportBtn, 'docx'));
 analyzeAnotherBtn.addEventListener('click', reset);
 
 // Drag and drop
@@ -47,6 +51,11 @@ uploadArea.addEventListener('drop', (e) => {
 });
 
 // Functions
+function showError(text) {
+    errorMessage.textContent = text || '';
+    errorMessage.hidden = !text;
+}
+
 function handleFileSelect(e) {
     const file = e.target.files[0];
     if (file) {
@@ -56,10 +65,11 @@ function handleFileSelect(e) {
 
 function handleFile(file) {
     if (!file.type.startsWith('image/')) {
-        alert('Please select an image file');
+        showError('Bitte eine Bilddatei auswählen.');
         return;
     }
 
+    showError(null);
     selectedFile = file;
 
     // Show preview
@@ -84,7 +94,7 @@ function clearImage() {
 async function analyzeArtwork() {
     if (!selectedFile) return;
 
-    // Show loading
+    showError(null);
     loadingIndicator.style.display = 'block';
     resultsSection.style.display = 'none';
     analyzeBtn.disabled = true;
@@ -94,22 +104,11 @@ async function analyzeArtwork() {
         formData.append('image', selectedFile);
         formData.append('notes', notesInput.value);
 
-        const response = await fetch(`${API_BASE_URL}/api/analyze-image`, {
-            method: 'POST',
-            body: formData
-        });
-
-        const data = await response.json();
-
-        if (data.success && data.result) {
-            analysisResult = data.result;
-            displayResults(data.result);
-        } else {
-            alert(`Analysis failed: ${data.error || 'Unknown error'}`);
-        }
+        const data = await api('/api/analyze-image', { method: 'POST', body: formData });
+        analysisResult = data.result;
+        displayResults(data.result);
     } catch (error) {
-        console.error('Error:', error);
-        alert('Failed to connect to API. Make sure the backend is running on ' + API_BASE_URL);
+        showError(error.message);
     } finally {
         loadingIndicator.style.display = 'none';
         analyzeBtn.disabled = false;
@@ -117,63 +116,67 @@ async function analyzeArtwork() {
 }
 
 function displayResults(result) {
+    const setText = (id, text) => { document.getElementById(id).textContent = text; };
+    const percent = value => (value * 100).toFixed(0) + ' %';
+
+    // Model status
+    const ready = result.model.state === 'ready';
+    const modelStatus = document.getElementById('modelStatus');
+    modelStatus.className = ready ? 'message ok' : 'message error';
+    modelStatus.textContent = ready
+        ? `KI-Modell: ${result.model.name}`
+        : result.model.state === 'error'
+            ? 'Das KI-Modell ist bei diesem Bild fehlgeschlagen. Stil und Künstler sind nicht bestimmt.'
+            : 'Das KI-Modell ist nicht verfügbar. Stil und Künstler sind nicht bestimmt.';
+    modelStatus.title = result.model.detail || '';
+
     // Style & Epoch
-    document.getElementById('epoch').textContent = result.style_estimation.epoch;
-    document.getElementById('style').textContent = result.style_estimation.style;
-    document.getElementById('styleConfidence').textContent =
-        (result.style_estimation.confidence * 100).toFixed(1) + '%';
+    const style = result.style_estimation;
+    setText('epoch', style ? style.epoch : 'nicht bestimmt');
+    setText('style', style ? style.style : 'nicht bestimmt');
+    setText('styleConfidence', style ? percent(style.confidence) : 'keine Angabe');
 
     // Artist Candidates
-    const artistList = document.getElementById('artistList');
-    artistList.innerHTML = '';
-
-    if (result.artist_candidates && result.artist_candidates.length > 0) {
-        result.artist_candidates.forEach(artist => {
-            const item = document.createElement('div');
-            item.className = 'artist-item';
-            item.innerHTML = `
-                <div class="artist-name">${artist.name}</div>
-                <div class="artist-similarity">${(artist.similarity * 100).toFixed(1)}%</div>
-            `;
-            artistList.appendChild(item);
-        });
-    } else {
-        artistList.innerHTML = '<p>No artist matches found</p>';
-    }
+    const candidates = result.artist_candidates.map(artist => el('div', { class: 'artist-item' },
+        el('div', { class: 'artist-name' }, artist.name),
+        el('div', { class: 'artist-similarity' }, percent(artist.similarity))
+    ));
+    document.getElementById('artistList').replaceChildren(
+        ...(candidates.length ? candidates : [el('p', {}, 'Kein belastbarer Kandidat')])
+    );
 
     // Authenticity
     const authScore = result.authenticity_score;
     const authCircle = document.getElementById('authenticityCircle');
-    document.getElementById('authenticityScore').textContent = authScore;
-
+    authCircle.hidden = authScore === null;
     authCircle.classList.remove('high', 'medium', 'low');
-    if (authScore >= 80) {
-        authCircle.classList.add('high');
-    } else if (authScore >= 60) {
-        authCircle.classList.add('medium');
-    } else {
-        authCircle.classList.add('low');
+    if (authScore !== null) {
+        setText('authenticityScore', authScore);
+        authCircle.classList.add(authScore >= 80 ? 'high' : authScore >= 60 ? 'medium' : 'low');
     }
+    setText('authenticityNote', (authScore === null ? 'Nicht bewertet. ' : '') + 'Signatur ungeprüft.');
 
     // Condition
     setBadge('craquele', result.condition.craquele);
     setBadge('yellowing', result.condition.yellowing);
     setBadge('stains', result.condition.stains);
-    document.getElementById('damageScore').textContent =
-        (result.condition.damage_score * 100).toFixed(1) + '%';
-    document.getElementById('conditionNotes').textContent = result.condition.notes;
+    setText('damageScore', percent(result.condition.damage_score));
+    setText('conditionNotes', result.condition.notes);
 
     // Valuation
-    document.getElementById('estimatedValue').textContent =
-        '€' + result.valuation.estimated_value.toLocaleString('en-US', {maximumFractionDigits: 0});
-    document.getElementById('valueRange').textContent =
-        `€${result.valuation.min.toLocaleString('en-US', {maximumFractionDigits: 0})} - €${result.valuation.max.toLocaleString('en-US', {maximumFractionDigits: 0})}`;
+    const value = result.valuation;
+    const open = value.status === 'open';
+    setText('valueLabel', open ? '' : 'Geschätzter Marktwert');
+    setText('estimatedValue', open ? 'Marktwert offen' : money(Math.round(value.estimated_value)));
+    document.getElementById('estimatedValue').className = open ? 'value-large open' : 'value-large';
+    setText('valueRange', open ? '' : `${money(Math.round(value.min))} bis ${money(Math.round(value.max))}`);
 
+    const labels = { low: 'niedrig', medium: 'mittel', high: 'hoch' };
     const confBadge = document.getElementById('valuationConfidence');
-    confBadge.textContent = result.valuation.confidence;
-    confBadge.className = result.valuation.confidence;
-
-    document.getElementById('valuationRationale').textContent = result.valuation.rationale;
+    confBadge.hidden = open;
+    confBadge.textContent = open ? '' : `Konfidenz ${labels[value.confidence]}`;
+    confBadge.className = value.confidence || '';
+    setText('valuationRationale', value.rationale);
 
     // Show results
     resultsSection.style.display = 'block';
@@ -182,47 +185,32 @@ function displayResults(result) {
 
 function setBadge(elementId, value) {
     const element = document.getElementById(elementId);
-    element.textContent = value ? 'Yes' : 'No';
+    element.textContent = value ? 'auffällig' : 'unauffällig';
     element.className = 'badge ' + (value ? 'yes' : 'no');
 }
 
-async function generateReport() {
-    if (!selectedFile || !analysisResult) return;
+// Uses the stored analysis, so the report always matches the page
+async function generateReport(button, format) {
+    if (!analysisResult) return;
 
-    generateReportBtn.disabled = true;
-    generateReportBtn.textContent = 'Generating...';
-
+    showError(null);
+    button.disabled = true;
     try {
-        const formData = new FormData();
-        formData.append('image', selectedFile);
-        formData.append('notes', notesInput.value);
-        formData.append('format', 'pdf');
-
-        const response = await fetch(`${API_BASE_URL}/api/analyze-and-report`, {
-            method: 'POST',
-            body: formData
-        });
-
-        const data = await response.json();
-
-        if (data.success && data.download_url) {
-            // Download the report
-            window.open(API_BASE_URL + data.download_url, '_blank');
-            alert('Report generated successfully!');
-        } else {
-            alert('Failed to generate report');
-        }
+        const report = await api(
+            `/api/analyses/${analysisResult.analysis_id}/report?format=${format}`, { method: 'POST' }
+        );
+        el('a', { href: API_BASE_URL + report.download_url, download: '' }).click();
     } catch (error) {
-        console.error('Error:', error);
-        alert('Failed to generate report');
+        showError(error.message);
+        errorMessage.scrollIntoView({ behavior: 'smooth' });
     } finally {
-        generateReportBtn.disabled = false;
-        generateReportBtn.textContent = 'Generate PDF Report';
+        button.disabled = false;
     }
 }
 
 function reset() {
     clearImage();
+    showError(null);
     notesInput.value = '';
     resultsSection.style.display = 'none';
     analysisResult = null;

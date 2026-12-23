@@ -3,7 +3,7 @@ Alert manager for market monitoring.
 
 Creates and manages alerts for interesting market finds.
 """
-from typing import List, Literal
+from typing import List, Optional
 
 from backend.core.config import settings
 from backend.core.database import db
@@ -43,6 +43,10 @@ class AlertManager:
         if not self.enabled or not market_item.id:
             return []
 
+        if analysis_result.model.state != "ready":
+            log.info(f"No alert check for item {market_item.id}: no model result")
+            return []
+
         alerts = []
 
         # Check for bargain (undervalued)
@@ -62,8 +66,7 @@ class AlertManager:
 
         # Save alerts to database
         for alert in alerts:
-            alert_id = db.add_alert(alert)
-            log.info(f"Created alert {alert_id}: {alert.reason}")
+            alert.id = db.add_alert(alert)
 
         return alerts
 
@@ -82,10 +85,15 @@ class AlertManager:
         Returns:
             Alert if bargain detected, None otherwise
         """
-        estimated_value = analysis_result.valuation.estimated_value
+        valuation = analysis_result.valuation
+        estimated_value = valuation.estimated_value
         listed_price = market_item.price
 
-        if estimated_value <= 0 or listed_price <= 0:
+        # A price alarm needs a supported market value to compare against
+        if valuation.status != "estimated" or valuation.confidence == "low":
+            return None
+
+        if market_item.currency != "EUR" or listed_price <= 0:
             return None
 
         # Check if price is less than threshold of estimated value
@@ -115,7 +123,8 @@ class AlertManager:
         Returns:
             Alert if rare style, None otherwise
         """
-        epoch = analysis_result.style_estimation.epoch
+        style = analysis_result.style_estimation
+        epoch = style.epoch if style else None
 
         if epoch in self.rare_styles:
             return Alert(
@@ -145,6 +154,12 @@ class AlertManager:
         estimated_value = analysis_result.valuation.estimated_value
         listed_price = market_item.price
 
+        if authenticity is None or analysis_result.valuation.status != "estimated":
+            return None
+
+        if market_item.currency != "EUR":
+            return None
+
         # High authenticity and reasonable price
         if authenticity >= 80 and estimated_value > 5000 and listed_price < estimated_value:
             return Alert(
@@ -155,29 +170,38 @@ class AlertManager:
 
         return None
 
-    def send_notification(self, alert: Alert, market_item: MarketItem):
+    def send_notification(self, alert: Alert, market_item: MarketItem) -> bool:
         """
         Send notification for an alert.
+
+        The alert is only marked as notified after a confirmed delivery.
 
         Args:
             alert: Alert to notify about
             market_item: Associated market item
+
+        Returns:
+            True if at least one channel delivered the notification
         """
         if not self.enabled:
-            return
+            return False
+
+        delivered = False
 
         # Email notification
         if settings.ALERT_EMAIL_ENABLED:
-            self._send_email(alert, market_item)
+            delivered = self._send_email(alert, market_item) or delivered
 
         # Telegram notification
         if settings.ALERT_TELEGRAM_ENABLED:
-            self._send_telegram(alert, market_item)
+            delivered = self._send_telegram(alert, market_item) or delivered
 
-        # Mark alert as notified
-        db.mark_alert_notified(alert.id)
+        if delivered and alert.id is not None:
+            db.mark_alert_notified(alert.id)
 
-    def _send_email(self, alert: Alert, market_item: MarketItem):
+        return delivered
+
+    def _send_email(self, alert: Alert, market_item: MarketItem) -> bool:
         """
         Send email notification.
 
@@ -186,9 +210,10 @@ class AlertManager:
             market_item: Market item
         """
         # Placeholder - would implement SMTP email sending
-        log.info(f"Email notification (not implemented): {alert.reason}")
+        log.warning(f"Email notification not implemented, alert stays open: {alert.reason}")
+        return False
 
-    def _send_telegram(self, alert: Alert, market_item: MarketItem):
+    def _send_telegram(self, alert: Alert, market_item: MarketItem) -> bool:
         """
         Send Telegram notification.
 
@@ -197,7 +222,8 @@ class AlertManager:
             market_item: Market item
         """
         # Placeholder - would implement Telegram bot API
-        log.info(f"Telegram notification (not implemented): {alert.reason}")
+        log.warning(f"Telegram notification not implemented, alert stays open: {alert.reason}")
+        return False
 
     def get_pending_alerts(self, limit: int = 100) -> List[dict]:
         """

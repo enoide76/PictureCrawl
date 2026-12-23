@@ -3,7 +3,8 @@ PDF and DOCX report generation for artwork analysis.
 """
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Optional
+from typing import List, Literal, Optional, Tuple
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, letter
@@ -23,6 +24,98 @@ from backend.core.config import settings
 from backend.core.logging import log
 from backend.core.models import AnalysisResult
 
+CONFIDENCE_LABELS = {"low": "niedrig", "medium": "mittel", "high": "hoch"}
+CONDITION_NOTE = "Hinweise aus dem Foto. Spiegelungen und Rahmen können sie verfälschen."
+FOOTER = (
+    "Automatisch erstellt vom Gemäldeagenten. Echtheit, Material und Wert "
+    "brauchen die Prüfung durch eine Fachperson."
+)
+
+
+def _euro(amount: float) -> str:
+    """Format an amount the German way."""
+    return f"{amount:,.0f} €".replace(",", ".")
+
+
+def _yes_no(value: bool) -> str:
+    return "auffällig" if value else "unauffällig"
+
+
+def header_lines(result: AnalysisResult) -> List[Tuple[str, str]]:
+    """Origin of the analysis."""
+    lines = [
+        ("Analyse-ID", result.analysis_id or "nicht gespeichert"),
+        ("Analysiert am", result.metadata.created_at.strftime("%d.%m.%Y %H:%M:%S UTC")),
+        ("Quelle", result.metadata.source),
+        ("KI-Modell", model_text(result)),
+    ]
+    if result.metadata.notes:
+        lines.append(("Notizen", result.metadata.notes))
+    return lines
+
+
+def model_text(result: AnalysisResult) -> str:
+    """Whether a model result is behind the analysis."""
+    if result.model.state == "ready":
+        return f"{result.model.name} (Revision {result.model.revision or 'unbekannt'})"
+    if result.model.state == "error":
+        return "bei diesem Bild fehlgeschlagen, Stil und Künstler nicht bestimmt"
+    return "nicht verfügbar, Stil und Künstler nicht bestimmt"
+
+
+def valuation_lines(result: AnalysisResult) -> List[Tuple[str, str]]:
+    """Market value, shared by both formats so they cannot differ."""
+    valuation = result.valuation
+    if valuation.status == "open":
+        return [
+            ("Marktwert", "Marktwert offen"),
+            ("Vergleichsverkäufe", str(valuation.comparable_sales)),
+            ("Begründung", valuation.rationale),
+        ]
+    return [
+        ("Geschätzter Marktwert", _euro(valuation.estimated_value)),
+        ("Spanne", f"{_euro(valuation.min)} bis {_euro(valuation.max)}"),
+        ("Konfidenz", CONFIDENCE_LABELS[valuation.confidence]),
+        ("Vergleichsverkäufe", str(valuation.comparable_sales)),
+        ("Begründung", valuation.rationale),
+    ]
+
+
+def condition_lines(result: AnalysisResult) -> List[Tuple[str, str]]:
+    """Condition hints from the photo."""
+    condition = result.condition
+    return [
+        ("Craquelé", _yes_no(condition.craquele)),
+        ("Vergilbung", _yes_no(condition.yellowing)),
+        ("Flecken", _yes_no(condition.stains)),
+        ("Auffälligkeit gesamt", f"{condition.damage_score:.0%}"),
+        ("Beobachtung", condition.notes),
+        ("Hinweis", CONDITION_NOTE),
+    ]
+
+
+def provenance_lines(result: AnalysisResult) -> List[Tuple[str, str]]:
+    """Provenance research."""
+    lines = [("Ergebnis", result.provenance.notes)]
+    if result.provenance.auction_history:
+        lines.append(("Auktionseinträge", str(len(result.provenance.auction_history))))
+    return lines
+
+
+def style_lines(result: AnalysisResult) -> List[Tuple[str, str]]:
+    """Style and epoch, or the statement that there is none."""
+    style = result.style_estimation
+    if style is None:
+        return [("Ergebnis", "nicht bestimmt")]
+    return [("Epoche", style.epoch), ("Stil", style.style), ("Ähnlichkeit", f"{style.confidence:.0%}")]
+
+
+def authenticity_text(result: AnalysisResult) -> str:
+    """Authenticity indicators. The signature is never checked so far."""
+    if result.authenticity_score is None:
+        return "Nicht bewertet. Signatur ungeprüft."
+    return f"Indikatorwert {result.authenticity_score}/100. Signatur ungeprüft."
+
 
 class ReportBuilder:
     """
@@ -36,7 +129,7 @@ class ReportBuilder:
         Args:
             output_dir: Directory for saving reports
         """
-        self.output_dir = output_dir or Path(settings.REPORT_OUTPUT_DIR)
+        self.output_dir = output_dir or settings.resolve_path(settings.REPORT_OUTPUT_DIR)
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def generate_report(
@@ -115,16 +208,11 @@ class ReportBuilder:
         )
 
         # Title
-        elements.append(Paragraph("Artwork Analysis Report", title_style))
+        elements.append(Paragraph("Bildanalyse", title_style))
         elements.append(Spacer(1, 0.2 * inch))
 
         # Metadata
-        metadata_text = f"<b>Analysis Date:</b> {analysis_result.metadata.created_at.strftime('%Y-%m-%d %H:%M:%S')}<br/>"
-        metadata_text += f"<b>Source:</b> {analysis_result.metadata.source}<br/>"
-        if analysis_result.metadata.notes:
-            metadata_text += f"<b>Notes:</b> {analysis_result.metadata.notes}<br/>"
-
-        elements.append(Paragraph(metadata_text, styles['Normal']))
+        elements.append(Paragraph(self._markup(header_lines(analysis_result)), styles['Normal']))
         elements.append(Spacer(1, 0.3 * inch))
 
         # Image (if available and requested)
@@ -137,12 +225,8 @@ class ReportBuilder:
                 log.warning(f"Could not include image in report: {e}")
 
         # Style & Epoch
-        elements.append(Paragraph("Style & Epoch Analysis", heading_style))
-        style_data = [
-            ["Epoch", analysis_result.style_estimation.epoch],
-            ["Style", analysis_result.style_estimation.style],
-            ["Confidence", f"{analysis_result.style_estimation.confidence:.1%}"]
-        ]
+        elements.append(Paragraph("Stil und Epoche", heading_style))
+        style_data = [list(line) for line in style_lines(analysis_result)]
         style_table = Table(style_data, colWidths=[2*inch, 3.5*inch])
         style_table.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#ECF0F1')),
@@ -157,9 +241,9 @@ class ReportBuilder:
         elements.append(Spacer(1, 0.2 * inch))
 
         # Artist Candidates
-        elements.append(Paragraph("Artist Matching", heading_style))
+        elements.append(Paragraph("Künstlervergleich", heading_style))
         if analysis_result.artist_candidates:
-            artist_data = [["Artist", "Similarity", "Epoch/Style"]]
+            artist_data = [["Künstler", "Ähnlichkeit", "Epoche/Stil"]]
             for candidate in analysis_result.artist_candidates[:5]:
                 artist_data.append([
                     candidate.name,
@@ -179,27 +263,20 @@ class ReportBuilder:
             ]))
             elements.append(artist_table)
         else:
-            elements.append(Paragraph("No artist matches found.", styles['Normal']))
+            elements.append(Paragraph("Kein belastbarer Kandidat.", styles['Normal']))
 
         elements.append(Spacer(1, 0.2 * inch))
 
         # Authenticity
-        elements.append(Paragraph("Authenticity Assessment", heading_style))
-        auth_score_color = self._get_score_color(analysis_result.authenticity_score)
-        auth_text = f"<b>Overall Score:</b> <font color='{auth_score_color}'>{analysis_result.authenticity_score}/100</font>"
-        elements.append(Paragraph(auth_text, styles['Normal']))
+        elements.append(Paragraph("Echtheitsindikatoren", heading_style))
+        elements.append(Paragraph(authenticity_text(analysis_result), styles['Normal']))
         elements.append(Spacer(1, 0.1 * inch))
 
-        # ... (continue with condition, valuation, and provenance sections)
         # Condition
-        elements.append(Paragraph("Condition Analysis", heading_style))
-        condition = analysis_result.condition
+        elements.append(Paragraph("Zustandsauffälligkeiten auf dem Foto", heading_style))
         condition_data = [
-            ["Craquelé", "Yes" if condition.craquele else "No"],
-            ["Yellowing", "Yes" if condition.yellowing else "No"],
-            ["Stains", "Yes" if condition.stains else "No"],
-            ["Damage Score", f"{condition.damage_score:.1%}"],
-            ["Notes", condition.notes]
+            [label, Paragraph(escape(text), styles['Normal'])]
+            for label, text in condition_lines(analysis_result)
         ]
         condition_table = Table(condition_data, colWidths=[2*inch, 3.5*inch])
         condition_table.setStyle(TableStyle([
@@ -214,28 +291,17 @@ class ReportBuilder:
         elements.append(Spacer(1, 0.2 * inch))
 
         # Valuation
-        elements.append(Paragraph("Market Valuation", heading_style))
-        valuation = analysis_result.valuation
-        val_text = f"<b>Estimated Value:</b> €{valuation.estimated_value:,.0f}<br/>"
-        val_text += f"<b>Range:</b> €{valuation.min:,.0f} - €{valuation.max:,.0f}<br/>"
-        val_text += f"<b>Confidence:</b> {valuation.confidence.upper()}<br/>"
-        val_text += f"<b>Rationale:</b> {valuation.rationale}"
-        elements.append(Paragraph(val_text, styles['Normal']))
+        elements.append(Paragraph("Marktwert", heading_style))
+        elements.append(Paragraph(self._markup(valuation_lines(analysis_result)), styles['Normal']))
         elements.append(Spacer(1, 0.2 * inch))
 
         # Provenance
-        elements.append(Paragraph("Provenance Research", heading_style))
-        prov = analysis_result.provenance
-        prov_text = f"<b>Reverse Image Hits:</b> {prov.reverse_image_hits}<br/>"
-        prov_text += f"<b>Auction Records:</b> {len(prov.auction_history)}<br/>"
-        prov_text += f"<b>Notes:</b> {prov.notes}"
-        elements.append(Paragraph(prov_text, styles['Normal']))
+        elements.append(Paragraph("Provenienz", heading_style))
+        elements.append(Paragraph(self._markup(provenance_lines(analysis_result)), styles['Normal']))
 
         # Footer
         elements.append(Spacer(1, 0.5 * inch))
-        footer_text = "<i>This report was generated automatically by Gemäldeagent. "
-        footer_text += "Professional expert appraisal is recommended for verification.</i>"
-        elements.append(Paragraph(footer_text, styles['Italic']))
+        elements.append(Paragraph(f"<i>{FOOTER}</i>", styles['Italic']))
 
         # Build PDF
         doc.build(elements)
@@ -265,16 +331,11 @@ class ReportBuilder:
         doc = Document()
 
         # Title
-        title = doc.add_heading('Artwork Analysis Report', 0)
+        title = doc.add_heading('Bildanalyse', 0)
         title.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
         # Metadata
-        doc.add_paragraph(
-            f"Analysis Date: {analysis_result.metadata.created_at.strftime('%Y-%m-%d %H:%M:%S')}"
-        )
-        doc.add_paragraph(f"Source: {analysis_result.metadata.source}")
-        if analysis_result.metadata.notes:
-            doc.add_paragraph(f"Notes: {analysis_result.metadata.notes}")
+        self._add_lines(doc, header_lines(analysis_result))
 
         doc.add_paragraph()  # Spacer
 
@@ -287,64 +348,44 @@ class ReportBuilder:
                 log.warning(f"Could not include image in DOCX: {e}")
 
         # Style & Epoch
-        doc.add_heading('Style & Epoch Analysis', 1)
-        table = doc.add_table(rows=3, cols=2)
-        table.style = 'Light Grid Accent 1'
-        table.rows[0].cells[0].text = 'Epoch'
-        table.rows[0].cells[1].text = analysis_result.style_estimation.epoch
-        table.rows[1].cells[0].text = 'Style'
-        table.rows[1].cells[1].text = analysis_result.style_estimation.style
-        table.rows[2].cells[0].text = 'Confidence'
-        table.rows[2].cells[1].text = f"{analysis_result.style_estimation.confidence:.1%}"
+        doc.add_heading('Stil und Epoche', 1)
+        self._add_lines(doc, style_lines(analysis_result))
 
         # Artist Matching
-        doc.add_heading('Artist Matching', 1)
+        doc.add_heading('Künstlervergleich', 1)
         if analysis_result.artist_candidates:
             artist_table = doc.add_table(rows=len(analysis_result.artist_candidates[:5])+1, cols=3)
             artist_table.style = 'Light Grid Accent 1'
-            artist_table.rows[0].cells[0].text = 'Artist'
-            artist_table.rows[0].cells[1].text = 'Similarity'
-            artist_table.rows[0].cells[2].text = 'Epoch/Style'
+            artist_table.rows[0].cells[0].text = 'Künstler'
+            artist_table.rows[0].cells[1].text = 'Ähnlichkeit'
+            artist_table.rows[0].cells[2].text = 'Epoche/Stil'
 
             for i, candidate in enumerate(analysis_result.artist_candidates[:5], 1):
                 artist_table.rows[i].cells[0].text = candidate.name
                 artist_table.rows[i].cells[1].text = f"{candidate.similarity:.1%}"
                 artist_table.rows[i].cells[2].text = f"{candidate.epoch or ''} / {candidate.style or ''}"
+        else:
+            doc.add_paragraph('Kein belastbarer Kandidat.')
 
         # Authenticity
-        doc.add_heading('Authenticity Assessment', 1)
-        doc.add_paragraph(f"Overall Score: {analysis_result.authenticity_score}/100")
+        doc.add_heading('Echtheitsindikatoren', 1)
+        doc.add_paragraph(authenticity_text(analysis_result))
 
         # Condition
-        doc.add_heading('Condition Analysis', 1)
-        condition = analysis_result.condition
-        doc.add_paragraph(f"Craquelé: {'Yes' if condition.craquele else 'No'}")
-        doc.add_paragraph(f"Yellowing: {'Yes' if condition.yellowing else 'No'}")
-        doc.add_paragraph(f"Stains: {'Yes' if condition.stains else 'No'}")
-        doc.add_paragraph(f"Damage Score: {condition.damage_score:.1%}")
-        doc.add_paragraph(f"Notes: {condition.notes}")
+        doc.add_heading('Zustandsauffälligkeiten auf dem Foto', 1)
+        self._add_lines(doc, condition_lines(analysis_result))
 
         # Valuation
-        doc.add_heading('Market Valuation', 1)
-        valuation = analysis_result.valuation
-        doc.add_paragraph(f"Estimated Value: €{valuation.estimated_value:,.0f}")
-        doc.add_paragraph(f"Range: €{valuation.min:,.0f} - €{valuation.max:,.0f}")
-        doc.add_paragraph(f"Confidence: {valuation.confidence.upper()}")
-        doc.add_paragraph(f"Rationale: {valuation.rationale}")
+        doc.add_heading('Marktwert', 1)
+        self._add_lines(doc, valuation_lines(analysis_result))
 
         # Provenance
-        doc.add_heading('Provenance Research', 1)
-        prov = analysis_result.provenance
-        doc.add_paragraph(f"Reverse Image Hits: {prov.reverse_image_hits}")
-        doc.add_paragraph(f"Auction Records: {len(prov.auction_history)}")
-        doc.add_paragraph(f"Notes: {prov.notes}")
+        doc.add_heading('Provenienz', 1)
+        self._add_lines(doc, provenance_lines(analysis_result))
 
         # Footer
         footer_para = doc.add_paragraph()
-        footer_para.add_run(
-            "This report was generated automatically by Gemäldeagent. "
-            "Professional expert appraisal is recommended for verification."
-        ).italic = True
+        footer_para.add_run(FOOTER).italic = True
 
         # Save
         doc.save(str(output_path))
@@ -352,14 +393,23 @@ class ReportBuilder:
         log.info(f"DOCX report generated: {output_path}")
         return str(output_path)
 
-    def _get_score_color(self, score: int) -> str:
-        """Get color code based on score."""
-        if score >= 80:
-            return '#27AE60'  # Green
-        elif score >= 60:
-            return '#F39C12'  # Orange
-        else:
-            return '#E74C3C'  # Red
+    @staticmethod
+    def _markup(lines: List[Tuple[str, str]]) -> str:
+        """
+        Turn label/text pairs into ReportLab markup.
+
+        The text is escaped: notes may contain characters or tags that
+        ReportLab would otherwise interpret, including references to files.
+        """
+        return "<br/>".join(f"<b>{escape(label)}:</b> {escape(text)}" for label, text in lines)
+
+    @staticmethod
+    def _add_lines(doc, lines: List[Tuple[str, str]]):
+        """Add label/text pairs to a DOCX document."""
+        for label, text in lines:
+            paragraph = doc.add_paragraph()
+            paragraph.add_run(f"{label}: ").bold = True
+            paragraph.add_run(text)
 
 
 # Global report builder instance

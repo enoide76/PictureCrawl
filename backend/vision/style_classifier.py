@@ -110,11 +110,18 @@ class StyleClassifier:
         """Initialize style classifier."""
         self.epoch_embeddings: Dict[str, np.ndarray] = {}
         self.style_embeddings: Dict[str, np.ndarray] = {}
-        self._precompute_embeddings()
+
+    def _ensure_embeddings(self):
+        """Compute the text embeddings on first use (needs the model)."""
+        if not self.epoch_embeddings or not self.style_embeddings:
+            self._precompute_embeddings()
 
     def _precompute_embeddings(self):
         """Precompute embeddings for epoch and style descriptions."""
         log.info("Precomputing epoch and style embeddings...")
+
+        epoch_embeddings: Dict[str, np.ndarray] = {}
+        style_embeddings: Dict[str, np.ndarray] = {}
 
         # Precompute epoch embeddings
         for epoch, descriptions in self.EPOCHS.items():
@@ -124,7 +131,7 @@ class StyleClassifier:
                 embeddings.append(emb)
 
             # Average the embeddings for this epoch
-            self.epoch_embeddings[epoch] = np.mean(embeddings, axis=0)
+            epoch_embeddings[epoch] = np.mean(embeddings, axis=0)
 
         # Precompute style embeddings
         for style, descriptions in self.STYLES.items():
@@ -133,7 +140,11 @@ class StyleClassifier:
                 emb = embedding_generator.generate_text_embedding(desc)
                 embeddings.append(emb)
 
-            self.style_embeddings[style] = np.mean(embeddings, axis=0)
+            style_embeddings[style] = np.mean(embeddings, axis=0)
+
+        # Assign only when complete, so a failure never leaves a partial set
+        self.epoch_embeddings = epoch_embeddings
+        self.style_embeddings = style_embeddings
 
         log.info(f"Precomputed embeddings for {len(self.epoch_embeddings)} epochs and {len(self.style_embeddings)} styles")
 
@@ -148,6 +159,7 @@ class StyleClassifier:
         Returns:
             List of (epoch, confidence) tuples
         """
+        self._ensure_embeddings()
         similarities = {}
 
         for epoch, epoch_embedding in self.epoch_embeddings.items():
@@ -170,6 +182,7 @@ class StyleClassifier:
         Returns:
             List of (style, confidence) tuples
         """
+        self._ensure_embeddings()
         similarities = {}
 
         for style, style_embedding in self.style_embeddings.items():

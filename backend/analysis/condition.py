@@ -179,7 +179,7 @@ class ConditionAnalyzer:
             img_gray: Grayscale image
 
         Returns:
-            List of crack locations (e.g., ["upper_left", "center"])
+            List of crack locations (e.g., ["oben links", "Mitte"])
         """
         height, width = img_gray.shape
 
@@ -188,15 +188,15 @@ class ConditionAnalyzer:
 
         # Divide image into regions
         regions = {
-            "upper_left": (0, 0, width // 3, height // 3),
-            "upper_center": (width // 3, 0, 2 * width // 3, height // 3),
-            "upper_right": (2 * width // 3, 0, width, height // 3),
-            "center_left": (0, height // 3, width // 3, 2 * height // 3),
-            "center": (width // 3, height // 3, 2 * width // 3, 2 * height // 3),
-            "center_right": (2 * width // 3, height // 3, width, 2 * height // 3),
-            "lower_left": (0, 2 * height // 3, width // 3, height),
-            "lower_center": (width // 3, 2 * height // 3, 2 * width // 3, height),
-            "lower_right": (2 * width // 3, 2 * height // 3, width, height),
+            "oben links": (0, 0, width // 3, height // 3),
+            "oben Mitte": (width // 3, 0, 2 * width // 3, height // 3),
+            "oben rechts": (2 * width // 3, 0, width, height // 3),
+            "Mitte links": (0, height // 3, width // 3, 2 * height // 3),
+            "Mitte": (width // 3, height // 3, 2 * width // 3, 2 * height // 3),
+            "Mitte rechts": (2 * width // 3, height // 3, width, 2 * height // 3),
+            "unten links": (0, 2 * height // 3, width // 3, height),
+            "unten Mitte": (width // 3, 2 * height // 3, 2 * width // 3, height),
+            "unten rechts": (2 * width // 3, 2 * height // 3, width, height),
         }
 
         crack_locations = []
@@ -274,20 +274,20 @@ class ConditionAnalyzer:
         notes = []
 
         if has_craquele:
-            notes.append("Fine craquelé pattern visible (typical aging)")
+            notes.append("Feines Rissmuster möglich (Craquelé)")
 
         if has_yellowing:
-            notes.append("Overall yellowing detected (likely varnish aging)")
+            notes.append("Insgesamt gelblicher Farbton")
 
         if has_stains:
-            notes.append("Visible stains or discoloration present")
+            notes.append("Flecken oder Verfärbungen möglich")
 
         if crack_locations:
             locations_str = ", ".join(crack_locations)
-            notes.append(f"Significant cracks detected in: {locations_str}")
+            notes.append(f"Rissähnliche Linien in: {locations_str}")
 
         if not notes:
-            return "Overall good condition. No significant damage detected."
+            return "Auf dem Foto keine Auffälligkeit erkannt."
 
         return ". ".join(notes) + "."
 

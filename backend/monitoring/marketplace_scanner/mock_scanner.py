@@ -1,34 +1,61 @@
 """
-Mock marketplace scanner for testing.
+Mock marketplace scanner.
 
-Uses sample data from data/mock_marketplace/.
+Uses sample data from data/mock_marketplace/. The scenarios change single
+values or simulate an outage, so that a price change and a failed retrieval
+can be tried without a real marketplace.
 """
 import json
-from pathlib import Path
-from typing import List
+from typing import Dict, List
 
 from backend.core.config import settings
 from backend.core.logging import log
 from backend.core.models import MarketItem
-from backend.monitoring.marketplace_scanner.base_scanner import BaseMarketplaceScanner
+from backend.monitoring.marketplace_scanner.base_scanner import (
+    BaseMarketplaceScanner,
+    SourceUnavailableError,
+)
+
+LISTINGS_FILE = "sample_listings.json"
+SCENARIOS_FILE = "scenarios.json"
+
+
+def _load_json(filename: str):
+    """Read a sample file."""
+    path = settings.MOCK_MARKETPLACE_DIR / filename
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise SourceUnavailableError(f"Beispieldaten nicht lesbar ({path.name}): {e}") from e
+
+
+def list_mock_sources() -> List[str]:
+    """Names of all sources in the sample data."""
+    return list(dict.fromkeys(listing["source"] for listing in _load_json(LISTINGS_FILE)))
+
+
+def list_scenarios() -> Dict[str, str]:
+    """Available scenarios with their labels."""
+    return {name: scenario["label"] for name, scenario in _load_json(SCENARIOS_FILE).items()}
 
 
 class MockMarketplaceScanner(BaseMarketplaceScanner):
     """
-    Mock scanner that reads from local JSON files.
+    Mock scanner that reads one source from the local sample files.
 
     Useful for testing without hitting real marketplaces.
     """
 
-    def __init__(self, data_file: str = "sample_listings.json"):
+    def __init__(self, source_name: str = "mock_marketplace", scenario: str = "standard"):
         """
         Initialize mock scanner.
 
         Args:
-            data_file: JSON file with mock listings
+            source_name: Source within the sample data
+            scenario: Name of a scenario from scenarios.json
         """
-        super().__init__("mock_marketplace")
-        self.data_file = settings.MOCK_MARKETPLACE_DIR / data_file
+        super().__init__(source_name)
+        self.scenario = scenario
 
     def scan(self, max_items: int = 100) -> List[MarketItem]:
         """
@@ -39,40 +66,40 @@ class MockMarketplaceScanner(BaseMarketplaceScanner):
 
         Returns:
             List of MarketItem objects
+
+        Raises:
+            SourceUnavailableError: If the source is down in this scenario
         """
-        log.info(f"Scanning mock marketplace (max: {max_items})")
+        scenario = _load_json(SCENARIOS_FILE)[self.scenario]
+        if self.source_name in scenario.get("unreachable_sources", []):
+            raise SourceUnavailableError("Quelle nicht erreichbar (simulierter Ausfall)")
 
-        if not self.data_file.exists():
-            log.warning(f"Mock data file not found: {self.data_file}")
-            return []
+        overrides = scenario.get("overrides", {})
+        items = []
 
-        try:
-            with open(self.data_file, "r", encoding="utf-8") as f:
-                listings = json.load(f)
+        for listing in _load_json(LISTINGS_FILE):
+            if listing["source"] != self.source_name:
+                continue
+            if len(items) >= max_items:
+                break
 
-            items = []
+            listing = {**listing, **overrides.get(listing["id"], {})}
+            items.append(MarketItem(
+                source=self.source_name,
+                external_id=listing["id"],
+                data_origin="demo",
+                url=listing["url"],
+                title=listing["title"],
+                description=listing.get("description"),
+                price=listing["price"],
+                price_type="auction_unspecified" if "auction_date" in listing else "asking",
+                currency=listing.get("currency", "EUR"),
+                seller=listing.get("seller"),
+                location=listing.get("location"),
+                image_urls=listing.get("image_urls", []),
+                # Taken from the sample file, no image was checked
+                is_artwork=listing.get("potential_artwork", False)
+            ))
 
-            for listing in listings[:max_items]:
-                item = self._create_market_item(
-                    url=listing["url"],
-                    title=listing["title"],
-                    description=listing.get("description"),
-                    price=listing["price"],
-                    currency=listing.get("currency", "EUR"),
-                    seller=listing.get("seller"),
-                    location=listing.get("location"),
-                    image_urls=listing.get("image_urls", [])
-                )
-
-                # Set potential_artwork from mock data
-                item.is_artwork = listing.get("potential_artwork", False)
-
-                if self.validate_item(item):
-                    items.append(item)
-
-            log.info(f"Found {len(items)} items in mock marketplace")
-            return items
-
-        except Exception as e:
-            log.error(f"Error reading mock marketplace data: {e}")
-            return []
+        log.info(f"Found {len(items)} items in {self.source_name}")
+        return items

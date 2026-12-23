@@ -33,15 +33,21 @@ class Settings(BaseSettings):
     MODEL_CACHE_DIR: str = Field(default="models/")
 
     # API Configuration
-    API_HOST: str = Field(default="0.0.0.0")
+    API_HOST: str = Field(default="127.0.0.1")
     API_PORT: int = Field(default=8000)
     API_RELOAD: bool = Field(default=True)
     API_WORKERS: int = Field(default=1)
-    CORS_ORIGINS: str = Field(default="http://localhost:3000,http://localhost:8000")
+    CORS_ORIGINS: str = Field(
+        default=(
+            "http://localhost:3000,http://127.0.0.1:3000,"
+            "http://localhost:8000,http://127.0.0.1:8000"
+        )
+    )
 
     # External APIs (Optional)
     GOOGLE_CUSTOM_SEARCH_API_KEY: Optional[str] = Field(default=None)
     GOOGLE_CUSTOM_SEARCH_ENGINE_ID: Optional[str] = Field(default=None)
+    REVERSE_IMAGE_SEARCH_ENABLED: bool = Field(default=False)
 
     # Market Monitoring
     MONITORING_ENABLED: bool = Field(default=True)
@@ -65,6 +71,9 @@ class Settings(BaseSettings):
     # Deduplication
     DEDUPLICATION_ENABLED: bool = Field(default=True)
     PERCEPTUAL_HASH_THRESHOLD: int = Field(default=5)
+
+    # Valuation
+    VALUATION_MIN_COMPARABLES: int = Field(default=3, ge=1)
 
     # Alert System
     ALERT_ENABLED: bool = Field(default=True)
@@ -93,7 +102,7 @@ class Settings(BaseSettings):
     REPORT_OUTPUT_DIR: str = Field(default="reports/")
     REPORT_TEMPLATE: str = Field(default="default")
     REPORT_INCLUDE_IMAGES: bool = Field(default=True)
-    REPORT_LANGUAGE: Literal["en", "de"] = Field(default="en")
+    REPORT_LANGUAGE: Literal["en", "de"] = Field(default="de")
 
     # Logging
     LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
@@ -140,14 +149,19 @@ class Settings(BaseSettings):
         """Get rare styles as a list."""
         return [style.strip() for style in self.ALERT_RARE_STYLES.split(",")]
 
+    def resolve_path(self, path: str | Path) -> Path:
+        """Resolve a configured path relative to the project, not the working directory."""
+        path = Path(path)
+        return path if path.is_absolute() else self.PROJECT_ROOT / path
+
     def ensure_directories(self):
         """Create necessary directories if they don't exist."""
         directories = [
             self.DATA_DIR,
             self.EMBEDDINGS_DIR,
-            self.REPORTS_DIR,
-            Path(self.LOG_FILE).parent,
-            Path(self.MODEL_CACHE_DIR),
+            self.resolve_path(self.REPORT_OUTPUT_DIR),
+            self.resolve_path(self.LOG_FILE).parent,
+            self.resolve_path(self.MODEL_CACHE_DIR),
         ]
         for directory in directories:
             directory.mkdir(parents=True, exist_ok=True)

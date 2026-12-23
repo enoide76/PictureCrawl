@@ -1,68 +1,74 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="de">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Gemäldeagent - Artwork Analysis</title>
+    <title>Bild analysieren - Gemäldeagent</title>
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
     <div class="container">
         <header>
             <h1>Gemäldeagent</h1>
-            <p class="subtitle">Intelligent Artwork Analysis System</p>
+            <nav>
+                <a href="index.html">Marktfunde</a>
+                <a href="app.html" aria-current="page">Bild analysieren</a>
+            </nav>
         </header>
 
         <main>
             <!-- Upload Section -->
             <section class="upload-section">
-                <h2>Upload Artwork</h2>
+                <h2>Bild hochladen</h2>
                 <div class="upload-area" id="uploadArea">
                     <div class="upload-content">
                         <svg class="upload-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
                         </svg>
-                        <p>Drag & drop an image or click to browse</p>
-                        <input type="file" id="fileInput" accept="image/*" hidden>
+                        <p>Bild hierher ziehen oder klicken</p>
+                        <input type="file" id="fileInput" accept=".jpg,.jpeg,.png,.webp,.bmp" hidden>
                     </div>
                     <div id="imagePreview" class="image-preview" style="display:none;">
-                        <img id="previewImg" alt="Preview">
-                        <button id="removeImage" class="btn-secondary">Remove</button>
+                        <img id="previewImg" alt="Vorschau">
+                        <button id="removeImage" class="btn-secondary">Entfernen</button>
                     </div>
                 </div>
 
                 <div class="form-group">
-                    <label for="notes">Notes (optional)</label>
-                    <textarea id="notes" rows="3" placeholder="Add any notes about the artwork..."></textarea>
+                    <label for="notes">Notizen (optional)</label>
+                    <textarea id="notes" rows="3" placeholder="z. B. Fundort, Maße, Angaben des Verkäufers"></textarea>
                 </div>
 
-                <button id="analyzeBtn" class="btn-primary" disabled>Analyze Artwork</button>
+                <button id="analyzeBtn" class="btn-primary" disabled>Bild analysieren</button>
             </section>
+
+            <p id="errorMessage" class="message error" role="alert" hidden></p>
 
             <!-- Loading Indicator -->
             <div id="loadingIndicator" class="loading" style="display:none;">
                 <div class="spinner"></div>
-                <p>Analyzing artwork...</p>
+                <p>Bild wird analysiert. Beim ersten Mal wird das KI-Modell geladen, das kann einige Minuten dauern.</p>
             </div>
 
             <!-- Results Section -->
             <section id="resultsSection" class="results-section" style="display:none;">
-                <h2>Analysis Results</h2>
+                <h2>Ergebnis</h2>
+                <p id="modelStatus" class="message"></p>
 
                 <!-- Style & Epoch -->
                 <div class="result-card">
-                    <h3>Style & Epoch</h3>
+                    <h3>Stil und Epoche</h3>
                     <div class="result-grid">
                         <div class="result-item">
-                            <span class="label">Epoch:</span>
+                            <span class="label">Epoche</span>
                             <span id="epoch" class="value"></span>
                         </div>
                         <div class="result-item">
-                            <span class="label">Style:</span>
+                            <span class="label">Stil</span>
                             <span id="style" class="value"></span>
                         </div>
                         <div class="result-item">
-                            <span class="label">Confidence:</span>
+                            <span class="label">Ähnlichkeit</span>
                             <span id="styleConfidence" class="value"></span>
                         </div>
                     </div>
@@ -70,39 +76,40 @@
 
                 <!-- Artist Candidates -->
                 <div class="result-card">
-                    <h3>Artist Candidates</h3>
+                    <h3>Künstlervergleich</h3>
                     <div id="artistList" class="artist-list"></div>
                 </div>
 
                 <!-- Authenticity -->
                 <div class="result-card">
-                    <h3>Authenticity Assessment</h3>
+                    <h3>Echtheitsindikatoren</h3>
                     <div class="authenticity-score">
                         <div class="score-circle" id="authenticityCircle">
                             <span id="authenticityScore">--</span>
                             <span class="score-label">/100</span>
                         </div>
                     </div>
+                    <p id="authenticityNote" class="notes"></p>
                 </div>
 
                 <!-- Condition -->
                 <div class="result-card">
-                    <h3>Condition Analysis</h3>
+                    <h3>Zustandsauffälligkeiten auf dem Foto</h3>
                     <div class="result-grid">
                         <div class="result-item">
-                            <span class="label">Craquelé:</span>
+                            <span class="label">Craquelé</span>
                             <span id="craquele" class="badge"></span>
                         </div>
                         <div class="result-item">
-                            <span class="label">Yellowing:</span>
+                            <span class="label">Vergilbung</span>
                             <span id="yellowing" class="badge"></span>
                         </div>
                         <div class="result-item">
-                            <span class="label">Stains:</span>
+                            <span class="label">Flecken</span>
                             <span id="stains" class="badge"></span>
                         </div>
                         <div class="result-item">
-                            <span class="label">Damage Score:</span>
+                            <span class="label">Gesamt</span>
                             <span id="damageScore" class="value"></span>
                         </div>
                     </div>
@@ -111,10 +118,10 @@
 
                 <!-- Valuation -->
                 <div class="result-card">
-                    <h3>Market Valuation</h3>
+                    <h3>Marktwert</h3>
                     <div class="valuation-box">
                         <div class="estimated-value">
-                            <span class="label">Estimated Value</span>
+                            <span class="label" id="valueLabel"></span>
                             <span id="estimatedValue" class="value-large"></span>
                         </div>
                         <div class="value-range">
@@ -129,17 +136,16 @@
 
                 <!-- Actions -->
                 <div class="actions">
-                    <button id="generateReportBtn" class="btn-primary">Generate PDF Report</button>
-                    <button id="analyzeAnotherBtn" class="btn-secondary">Analyze Another</button>
+                    <button id="pdfReportBtn" class="btn-primary">PDF-Bericht</button>
+                    <button id="docxReportBtn" class="btn-primary">Word-Bericht</button>
+                    <button id="analyzeAnotherBtn" class="btn-secondary">Anderes Bild</button>
                 </div>
             </section>
         </main>
 
-        <footer>
-            <p>Gemäldeagent v1.0 - Powered by AI and Computer Vision</p>
-        </footer>
     </div>
 
+    <script src="common.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

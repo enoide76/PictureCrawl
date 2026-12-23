@@ -1,7 +1,9 @@
 """
 Artist matching using embedding similarity search with FAISS.
 """
+import hashlib
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
@@ -40,12 +42,14 @@ class ArtistMatcher:
             settings.EMBEDDINGS_DIR / "artist_embeddings.faiss"
         )
 
+        # Records which model and which profiles an index was built from
+        self.index_info_path = self.index_path.with_suffix(".meta.json")
+
         self.artists = []
         self.index = None
         self.embedding_dim = settings.EMBEDDING_DIM
 
         self._load_metadata()
-        self._load_or_create_index()
 
     def _load_metadata(self):
         """Load artist metadata from JSON file."""
@@ -59,15 +63,47 @@ class ArtistMatcher:
 
         log.info(f"Loaded {len(self.artists)} artist records")
 
-    def _load_or_create_index(self):
-        """Load existing FAISS index or create a new one."""
+    def _index_info(self) -> dict:
+        """Describe the model and profiles that the current index must match."""
+        profiles = json.dumps(self.artists, sort_keys=True, ensure_ascii=False)
+        return {
+            "model": embedding_generator.model_name,
+            "model_revision": embedding_generator.revision,
+            "dimension": self.embedding_dim,
+            "artists": len(self.artists),
+            "profiles_sha256": hashlib.sha256(profiles.encode("utf-8")).hexdigest(),
+        }
+
+    def _ensure_index(self):
+        """
+        Load the stored index or build it on first use.
+
+        An index without matching origin data may contain random vectors from
+        an earlier version. It is moved aside, not used and not deleted.
+
+        Raises:
+            ModelUnavailableError: If the model is not available
+        """
+        embedding_generator.ensure_ready()
+        if self.index is not None:
+            return
+
         if self.index_path.exists():
             try:
-                self.index = faiss.read_index(str(self.index_path))
-                log.info(f"Loaded FAISS index from {self.index_path}")
-                return
+                info = json.loads(self.index_info_path.read_text(encoding="utf-8"))
+                if info == self._index_info():
+                    index = faiss.read_index(str(self.index_path))
+                    if index.ntotal == len(self.artists) and index.d == self.embedding_dim:
+                        self.index = index
+                        log.info(f"Loaded FAISS index from {self.index_path}")
+                        return
             except Exception as e:
-                log.warning(f"Failed to load FAISS index: {e}")
+                log.warning(f"Stored FAISS index cannot be verified: {e}")
+
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            backup = self.index_path.with_name(f"{self.index_path.stem}.ungeprueft-{stamp}.faiss")
+            self.index_path.rename(backup)
+            log.warning(f"Unverified FAISS index moved to {backup}")
 
         # Create new index
         log.info("Creating new FAISS index...")
@@ -96,12 +132,16 @@ class ArtistMatcher:
         embeddings_array = np.array(embeddings, dtype=np.float32)
 
         # Create FAISS index
-        self.index = faiss.IndexFlatL2(self.embedding_dim)
-        self.index.add(embeddings_array)
+        index = faiss.IndexFlatL2(self.embedding_dim)
+        index.add(embeddings_array)
+        self.index = index
 
         # Save index
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
         faiss.write_index(self.index, str(self.index_path))
+        self.index_info_path.write_text(
+            json.dumps(self._index_info(), indent=2), encoding="utf-8"
+        )
 
         log.info(f"Created FAISS index with {len(embeddings)} artist embeddings")
 
@@ -122,9 +162,11 @@ class ArtistMatcher:
         Returns:
             List of ArtistCandidate objects
         """
-        if self.index is None or len(self.artists) == 0:
-            log.warning("No artist index available")
+        if len(self.artists) == 0:
+            log.warning("No artist profiles available")
             return []
+
+        self._ensure_index()
 
         # Ensure embedding is the right shape
         if len(image_embedding.shape) == 1:

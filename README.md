@@ -56,7 +56,7 @@ gemäldeagent/
 - **Artist Matching**: Similarity search using FAISS embeddings against reference database
 - **Authenticity Scoring**: 0-100 score with detailed explanations
 - **Condition Analysis**: Automatic detection of craquelé, yellowing, stains, cracks, damage
-- **Market Valuation**: Price estimation with confidence intervals
+- **Market Valuation**: Only from documented comparable sales, otherwise the value stays open
 - **Provenance Research**: Web-based provenance lookup (optional)
 
 ### Market Monitoring
@@ -114,19 +114,20 @@ cp .env.example .env
 
 ```bash
 # From project root
-uvicorn backend.api.main:app --reload --host 0.0.0.0 --port 8000
+python run_api.py
 ```
 
-The API will be available at `http://localhost:8000`
+Then open `http://127.0.0.1:8000/app/`. API documentation (auto-generated): `http://127.0.0.1:8000/docs`
 
-API documentation (auto-generated): `http://localhost:8000/docs`
+The API has no login and therefore only listens on this machine (`API_HOST=127.0.0.1`).
+Do not change this without adding access control.
 
 ### Running the Frontend
 
-```bash
-cd frontend
-# Instructions will be added in Phase 6
-```
+The frontend is served by the API under `/app/`, no second server is needed:
+
+- **Marktfunde** (`/app/`): run a scan, see finds with price history, mark finds for review
+- **Bild analysieren** (`/app/app.html`): upload an image, create PDF and Word reports
 
 ### Analyzing an Artwork
 
@@ -152,6 +153,8 @@ print(result)
 python -m backend.monitoring.run_scan
 ```
 
+Only the bundled sample listings are available so far. No real marketplace is connected.
+
 **Via API:**
 ```bash
 curl -X POST "http://localhost:8000/api/monitoring/run-scan"
@@ -160,9 +163,9 @@ curl -X POST "http://localhost:8000/api/monitoring/run-scan"
 ### Generating Reports
 
 ```python
-from backend.pdf_reports.report_builder import generate_report
+from backend.pdf_reports.report_builder import report_builder
 
-report_path = generate_report(
+report_path = report_builder.generate_report(
     analysis_result=result,
     output_path="reports/artwork_analysis.pdf"
 )
@@ -250,7 +253,8 @@ pytest backend/tests/ -v --cov=backend
 ## Documentation
 
 - [Concept Document](docs/GEMÄLDEAGENT_CONCEPT.md) - Detailed system design
-- [API Reference](docs/API_REFERENCE.md) - REST API documentation (coming soon)
+- [Betrieb und Migration](docs/BETRIEB_UND_MIGRATION.md) - Start, demo walkthrough, database migration and way back, limits (German)
+- [API Reference](docs/API_REFERENCE.md) - REST API documentation
 - [Monitoring Design](docs/MONITORING_DESIGN.md) - Market monitoring architecture (coming soon)
 
 ## License

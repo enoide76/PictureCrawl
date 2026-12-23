@@ -53,6 +53,7 @@ htmlcov/
 
 # Data files
 data/embeddings/*.faiss
+data/embeddings/*.meta.json
 data/embeddings/*.pkl
 data/embeddings/*.npy
 data/*.db

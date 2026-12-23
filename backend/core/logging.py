@@ -2,7 +2,6 @@
 Logging configuration for Gemäldeagent.
 """
 import sys
-from pathlib import Path
 
 from loguru import logger
 
@@ -23,12 +22,12 @@ def setup_logging():
     )
 
     # File handler
-    log_file = Path(settings.LOG_FILE)
+    log_file = settings.resolve_path(settings.LOG_FILE)
     log_file.parent.mkdir(parents=True, exist_ok=True)
 
     if settings.LOG_FORMAT == "json":
         logger.add(
-            settings.LOG_FILE,
+            str(log_file),
             format="{time:YYYY-MM-DD HH:mm:ss} | {level} | {name}:{function}:{line} - {message}",
             level=settings.LOG_LEVEL,
             rotation="10 MB",
@@ -38,7 +37,7 @@ def setup_logging():
         )
     else:
         logger.add(
-            settings.LOG_FILE,
+            str(log_file),
             format="{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {name}:{function}:{line} - {message}",
             level=settings.LOG_LEVEL,
             rotation="10 MB",
